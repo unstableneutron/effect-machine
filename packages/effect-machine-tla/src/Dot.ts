@@ -44,6 +44,13 @@ const fail = (message: string, line?: number): never => {
 const unescapeDotLabel = (value: string): string =>
   value.replace(/\\n/g, "\n").replace(/\\"/g, "\"").replace(/\\\\/g, "\\")
 
+const decodeActionLabel = (raw: string, labels: Readonly<Record<string, unknown>> | undefined): unknown => {
+  if (labels === undefined) return raw
+  if (raw in labels) return labels[raw]
+  const action = raw.match(/^<?([A-Za-z_][A-Za-z0-9_]*)\b/)?.[1]
+  return action !== undefined && action in labels ? labels[action] : raw
+}
+
 const tokenize = (source: string): ReadonlyArray<Token> => {
   const tokens: Array<Token> = []
   let index = 0
@@ -243,7 +250,7 @@ const unsafeParseTlcDot = (source: string, options: ParseTlcDotOptions): Canonic
       pendingEdges.push({
         from: edge[1]!,
         to: edge[2]!,
-        action: options.actionLabels?.[rawAction] ?? rawAction
+        action: decodeActionLabel(rawAction, options.actionLabels)
       })
     }
   }

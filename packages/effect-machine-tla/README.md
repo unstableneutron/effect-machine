@@ -47,3 +47,52 @@ The foundation also exports:
 
 TLC and Java are development-time verification dependencies. They are not
 loaded by the Effect Machine runtime.
+
+## Strong finite verification
+
+Strong mode accepts a serializable finite IR rather than arbitrary JavaScript
+callbacks. Guards, simultaneous updates, and invariants use `StrongExpr`, so
+the package can compile them independently to TLA+ while executing the same IR
+through a generated Effect Machine planner shell.
+
+```ts
+import { StrongExpr, verifyStrongModel } from "@typeonce/effect-machine-tla"
+
+const result = verifyStrongModel({
+  name: "Counter",
+  controls: ["idle"],
+  variables: [{ name: "count", values: [0, 1, 2] }],
+  events: [{ name: "Increment", payloads: [{ amount: 1 }] }],
+  initial: { control: "idle", values: { count: 0 } },
+  transitions: [{
+    source: "idle",
+    event: "Increment",
+    guard: StrongExpr.lessThan(StrongExpr.variable("count"), StrongExpr.literal(2)),
+    updates: {
+      count: StrongExpr.add(StrongExpr.variable("count"), StrongExpr.event("amount"))
+    }
+  }]
+}, {
+  jar: "/path/to/tla2tools.jar",
+  plannerVersion: "0.31.0",
+  tlcVersion: "1.8.0"
+})
+```
+
+The verifier runs in this order:
+
+1. TLC checks `TypeOK` and the declared invariants.
+2. Effect Machine exhaustively explores every concrete input, including
+   ignored and guard-disabled self-loops.
+3. TLC dumps its action-labeled graph without symmetry reduction.
+4. Initial states, states, and labeled edges are compared exactly.
+
+Only a passing proof and equal graphs produce a
+`finite-tla-planner-equivalence` certificate with status `equivalent`.
+Invariant violations return a `proof-failed` certificate before planner
+exploration; compiler or planner disagreements return `graph-mismatch`.
+
+Strong mode currently supports finite string/boolean/integer variables,
+finite portable event payloads, flat control states, deterministic guards,
+simultaneous updates, and state invariants. Rich hierarchical statechart
+semantics are layered on separately.
