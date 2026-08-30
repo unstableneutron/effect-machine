@@ -70,7 +70,7 @@ describe("strong finite verification", () => {
       }
     })
     expect(result.comparison?.equivalent).toBe(true)
-  })
+  }, 60_000)
 
   realTlc("returns a proof-failure certificate before planner exploration", async () => {
     const unsafe: StrongModel = {
@@ -88,5 +88,5 @@ describe("strong finite verification", () => {
     expect(result.certificate.proof.passed).toBe(false)
     expect(result.certificate.equivalence).toBeNull()
     expect(result.plannerGraph).toBeUndefined()
-  })
+  }, 60_000)
 })
