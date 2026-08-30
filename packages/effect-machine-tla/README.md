@@ -96,3 +96,51 @@ Strong mode currently supports finite string/boolean/integer variables,
 finite portable event payloads, flat control states, deterministic guards,
 simultaneous updates, and state invariants. Rich hierarchical statechart
 semantics are layered on separately.
+
+## Rich finite statecharts
+
+Rich mode accepts `MachineTest.FiniteModel`, the serializable statechart AST
+already used by Effect Machine's independent reference interpreter. It covers
+compound and parallel states, shallow/deep history, deterministic choices,
+always and completion transitions, and finite raised events.
+
+```ts
+import { RichExpr, verifyRichModel } from "@typeonce/effect-machine-tla"
+
+const result = verifyRichModel(model, {
+  jar: "/path/to/tla2tools.jar",
+  plannerVersion: "0.31.0",
+  tlcVersion: "1.8.0",
+  invariants: [{
+    name: "history pseudo-state is transient",
+    predicate: RichExpr.not(RichExpr.active("workspace.exact"))
+  }]
+})
+```
+
+The verifier compares three artifacts:
+
+1. A complete BFS graph from `MachineTest.interpretModel`, which is independent
+   of the planner and finite-model compiler.
+2. A complete BFS graph from the compiled real Effect Machine planner.
+3. TLC's graph for an explicit finite relation generated from the reference
+   graph.
+
+Planner/reference edges include the public event and all internal microsteps:
+selected transition branches, intermediate logical states, exit/entry paths,
+raised events, and completion. Startup choice, always, and completion work is
+compared separately. Hitting any depth, state, or transition budget returns a
+`truncated` certificate and TLC is not run.
+
+The certificate claim is intentionally
+`explicit-reference-relation-checked-by-tlc`. TLC checks reachability and the
+serialized `RichExpr` invariants over that relation, then reproduces its exact
+observed graph. TLC does not independently compile rich statechart semantics;
+the independent semantic check is the exact reference/planner comparison.
+
+Rich verification inherits `MachineTest.compileModel`'s executable subset.
+Models rejected by that compiler receive an operational failure rather than a
+certificate. In particular, the current compiler cannot construct an initial
+choice nested in one region of a root parallel snapshot; verify those features
+in separate finite compositions until the core compiler supports that cross
+product.

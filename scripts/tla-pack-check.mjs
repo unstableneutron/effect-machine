@@ -70,7 +70,8 @@ try {
     `const module = await import("@typeonce/effect-machine-tla");
      if (typeof module.compareGraphs !== "function") throw new Error("compareGraphs is not exported");
      if (typeof module.runTlc !== "function") throw new Error("runTlc is not exported");
-     if (typeof module.verifyStrongModel !== "function") throw new Error("verifyStrongModel is not exported");`
+     if (typeof module.verifyStrongModel !== "function") throw new Error("verifyStrongModel is not exported");
+     if (typeof module.verifyRichModel !== "function") throw new Error("verifyRichModel is not exported");`
   ], { cwd: consumer })
 
   console.log(`TLA package verification passed (${listing.length} files)`)

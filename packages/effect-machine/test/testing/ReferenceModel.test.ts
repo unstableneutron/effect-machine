@@ -1236,6 +1236,7 @@ describe("MachineTest finite-model reference interpreter", () => {
           target: undefined,
           resolvedTarget: undefined
         }],
+        raisedEvents: [],
         exitPaths: [],
         entryPaths: [],
         changed: false

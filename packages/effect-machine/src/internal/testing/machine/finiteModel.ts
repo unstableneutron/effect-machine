@@ -142,6 +142,8 @@ interface FiniteTransitionBase {
   readonly target?: string
   /** Optional schema-valid value supplied for the declared target state. */
   readonly targetValue?: number
+  /** Internal events appended to the current macrostep in declaration order. */
+  readonly raises?: ReadonlyArray<string>
 }
 
 /**
@@ -237,7 +239,10 @@ export interface FiniteModel {
   readonly roots: ReadonlyArray<FiniteState>
   /** Key of the root entered during startup. */
   readonly initial: string
+  /** Public events supplied by finite exploration. */
   readonly events: ReadonlyArray<string>
+  /** Machine-local events that can only enter through `raises`. */
+  readonly internalEvents?: ReadonlyArray<string>
   readonly transitions: ReadonlyArray<FiniteTransition>
   /** Exact value-sensitive history witnesses attached by `finiteModels`. */
   readonly historyScenarios?: ReadonlyArray<FiniteHistoryScenario>
@@ -987,6 +992,15 @@ const validateModel = (model: FiniteModel): ReadonlyArray<FlatFiniteState> => {
     throw new Error("MachineTest.compileModel expected at least one event tag")
   }
 
+  const internalEvents = new Set<string>()
+  for (const event of model.internalEvents ?? []) {
+    if (typeof event !== "string" || event.length === 0 || events.has(event) || internalEvents.has(event)) {
+      throw new Error(`MachineTest.compileModel received invalid or duplicate internal event tag "${String(event)}"`)
+    }
+    internalEvents.add(event)
+  }
+  const allEvents = new Set([...events, ...internalEvents])
+
   const flattened = flattenStates(model.roots)
   const byPath = new Map(flattened.map((state) => [state.path, state]))
   for (const state of flattened) {
@@ -1032,8 +1046,13 @@ const validateModel = (model: FiniteModel): ReadonlyArray<FlatFiniteState> => {
     ) {
       throw new Error(`MachineTest.compileModel received invalid transition source "${transition.source}"`)
     }
-    if (transition.trigger.type === "event" && !events.has(transition.trigger.event)) {
+    if (transition.trigger.type === "event" && !allEvents.has(transition.trigger.event)) {
       throw new Error(`MachineTest.compileModel received unknown transition event "${transition.trigger.event}"`)
+    }
+    for (const raised of transition.raises ?? []) {
+      if (!internalEvents.has(raised)) {
+        throw new Error(`MachineTest.compileModel received unknown raised event "${String(raised)}"`)
+      }
     }
     if (
       transition.trigger.type === "done" && source.node._tag !== "Compound" && source.node._tag !== "Parallel"
@@ -1439,9 +1458,14 @@ const makeHandlers = (
           ? to.none
           : selectDefinitionTarget(to, path, transition.target, byPath)
         const resolve = transition.target === undefined
-          ? () => undefined
-          : ({ target }: { readonly target: any }) =>
-            resolveDefinitionTarget(target, path, transition.target!, byPath, transition.targetValue)
+          ? (_: unknown, enqueue: Machine.Enqueue<unknown, never>) => {
+            for (const event of transition.raises ?? []) enqueue.raise({ _tag: event })
+            return undefined
+          }
+          : ({ target }: { readonly target: any }, enqueue: Machine.Enqueue<unknown, never>) => {
+            for (const event of transition.raises ?? []) enqueue.raise({ _tag: event })
+            return resolveDefinitionTarget(target, path, transition.target!, byPath, transition.targetValue)
+          }
         return selected.resolve(resolve, "reenter" in transition ? { reenter: transition.reenter } : undefined)
       }
       if (transition.trigger.type === "event") on[transition.trigger.event] = config
@@ -1513,10 +1537,12 @@ export const compileModel = (model: FiniteModel): Machine.Machine.Any => {
   const stateTree = makeStateTree(model.roots, undefined)
   const defined = Machine.states(stateTree as any)
   const eventSchemas = model.events.map((event) => Schema.TaggedStruct(event, {}))
+  const internalEventSchemas = (model.internalEvents ?? []).map((event) => Schema.TaggedStruct(event, {}))
   const initial = byPath.get(model.initial)!
   const machine = Machine.make({
     states: defined.states as any,
     events: Machine.events(...eventSchemas) as any,
+    internalEvents: Machine.internalEvents(...internalEventSchemas) as any,
     initial: (to: Record<string, any>) => {
       const selected = to[initial.path]
       const selection = typeof selected === "function" ? selected() : selected.initial
