@@ -1,0 +1,8 @@
+Effect Machine TLA includes concepts adapted from TLA PreCheck:
+https://github.com/kingbootoshi/tla-precheck
+
+TLA PreCheck is distributed under the MIT License.
+Copyright (c) 2026 TLA PreCheck contributors.
+
+The TLA+ tools invoked by this package are maintained by the TLA+ Foundation
+and are distributed separately under their own licenses.
