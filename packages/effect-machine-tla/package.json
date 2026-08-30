@@ -42,7 +42,8 @@
   },
   "scripts": {
     "build": "tsc -b tsconfig.build.json",
-    "check": "tsc -b tsconfig.json"
+    "check": "tsc -b tsconfig.json",
+    "test:types": "tstyche"
   },
   "dependencies": {
     "@typeonce/effect-machine": "workspace:^"
@@ -53,6 +54,7 @@
   "devDependencies": {
     "@types/node": "25.7.0",
     "effect": "4.0.0-rc.112",
+    "tstyche": "7.2.1",
     "typescript": "6.0.3",
     "vitest": "4.1.10"
   },

@@ -20,8 +20,16 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install verified TLC
+        run: node scripts/install-tla.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+        env:
+          TLA2TOOLS_JAR: ${{ github.workspace }}/.data/tla/tla2tools-1.8.0.jar
 
   changeset-policy:
     if: github.event_name == 'pull_request'
