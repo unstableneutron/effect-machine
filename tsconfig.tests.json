@@ -5,6 +5,7 @@
   "exclude": ["**/dist/**", "**/node_modules/**", "references/**"],
   "references": [
     { "path": "packages/effect-machine" },
+    { "path": "packages/effect-machine-tla" },
     { "path": "packages/effect-machine-react" }
   ],
   "compilerOptions": {
@@ -19,6 +20,7 @@
     "paths": {
       "@typeonce/effect-machine": ["./packages/effect-machine/src/index.ts"],
       "@typeonce/effect-machine/*": ["./packages/effect-machine/src/*.ts"],
+      "@typeonce/effect-machine-tla": ["./packages/effect-machine-tla/src/index.ts"],
       "@typeonce/effect-machine-react": ["./packages/effect-machine-react/src/index.ts"]
     }
   }

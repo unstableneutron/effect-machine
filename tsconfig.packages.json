@@ -4,6 +4,7 @@
   "include": [],
   "references": [
     { "path": "packages/effect-machine" },
+    { "path": "packages/effect-machine-tla" },
     { "path": "packages/effect-machine-react" }
   ]
 }
