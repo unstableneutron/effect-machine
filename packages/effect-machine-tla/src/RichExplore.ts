@@ -13,6 +13,7 @@ import { stringify, unsafeCanonicalize } from "./Canonical.js"
 import { type CanonicalGraph, unsafeMakeGraph } from "./Graph.js"
 import type {
   ResolvedRichVerificationBudgets,
+  RichCommandObservation,
   RichCompletion,
   RichHistoryRecord,
   RichLogicalState,
@@ -188,13 +189,32 @@ const transition = (value: unknown): RichTransitionObservation => {
   }
 }
 
+const command = (value: unknown): RichCommandObservation => {
+  const current = record(value)
+  if (current._tag === "SendTo") {
+    const target = current.target
+    const child = typeof target === "string" ? target : record(target).id
+    if (typeof child !== "string") throw new Error("Expected a finite send target")
+    return { _tag: "SendTo", child, event: eventTag(current.event) }
+  }
+  if (current._tag === "Stop") {
+    const target = current.child
+    const child = typeof target === "string" ? target : record(target).id
+    if (typeof child !== "string") throw new Error("Expected a finite stop target")
+    return { _tag: "Stop", child }
+  }
+  throw new Error("Expected a finite child command")
+}
+
 const plannerMicrostep = (value: unknown): RichMicrostepObservation => {
   const current = record(value)
   return {
     next: plannerState(current.next, "active", null),
     event: eventTag(current.event),
     transitions: (Array.isArray(current.transitions) ? current.transitions : []).map(transition),
+    commands: (Array.isArray(current.commands) ? current.commands : []).map(command),
     raisedEvents: (Array.isArray(current.raisedEvents) ? current.raisedEvents : []).map(eventTag),
+    emittedEvents: (Array.isArray(current.emittedEvents) ? current.emittedEvents : []).map(eventTag),
     exitPaths: (Array.isArray(current.exitPaths) ? current.exitPaths : []).map(String),
     entryPaths: (Array.isArray(current.entryPaths) ? current.entryPaths : []).map(String),
     changed: current.changed === true
@@ -213,7 +233,9 @@ const referenceMicrostep = (value: MachineTest.ReferenceMicrostep): RichMicroste
   next: referenceState(value.next, true),
   event: value.event,
   transitions: value.transitions.map(referenceTransition),
+  commands: value.commands.slice(),
   raisedEvents: value.raisedEvents.slice(),
+  emittedEvents: value.emittedEvents.slice(),
   exitPaths: value.exitPaths.slice(),
   entryPaths: value.entryPaths.slice(),
   changed: value.changed
@@ -231,6 +253,8 @@ const plannerStep = (value: MachineTest.TraceStep<AnyMachine>): RichStepObservat
   const plan = record(value.plan)
   return {
     microsteps: (Array.isArray(plan.microsteps) ? plan.microsteps : []).map(plannerMicrostep),
+    commands: (Array.isArray(plan.commands) ? plan.commands : []).map(command),
+    emittedEvents: (Array.isArray(plan.emittedEvents) ? plan.emittedEvents : []).map(eventTag),
     done: plan.done === true,
     output: plan.done === true ? plan.output as string : null
   }
@@ -238,6 +262,8 @@ const plannerStep = (value: MachineTest.TraceStep<AnyMachine>): RichStepObservat
 
 const referenceStep = (value: MachineTest.ReferenceStep): RichStepObservation => ({
   microsteps: value.microsteps.map(referenceMicrostep),
+  commands: value.commands.slice(),
+  emittedEvents: value.emittedEvents.slice(),
   done: value.done,
   output: value.done ? value.output ?? null : null
 })
@@ -248,6 +274,8 @@ const plannerStartup = (trace: MachineTest.Trace<AnyMachine>): RichStartupObserv
     startingState: plannerState(trace.initial.startingState, "active", null, trace.initial.startingConfiguration),
     initialEntryPaths: trace.initial.initialEntryPaths.map(String),
     microsteps: (Array.isArray(plan.microsteps) ? plan.microsteps : []).map(plannerMicrostep),
+    commands: (Array.isArray(plan.commands) ? plan.commands : []).map(command),
+    emittedEvents: (Array.isArray(plan.emittedEvents) ? plan.emittedEvents : []).map(eventTag),
     settledState: plannerState(
       plan.state,
       plan.done === true ? "done" : "active",
@@ -263,6 +291,8 @@ const referenceStartup = (value: MachineTest.ReferenceInitialStep): RichStartupO
   startingState: referenceState(value.startingState),
   initialEntryPaths: value.initialEntryPaths.slice(),
   microsteps: value.microsteps.map(referenceMicrostep),
+  commands: value.commands.slice(),
+  emittedEvents: value.emittedEvents.slice(),
   settledState: referenceState(value.state),
   done: value.done,
   output: value.done ? value.output ?? null : null

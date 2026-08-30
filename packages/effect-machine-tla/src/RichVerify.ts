@@ -21,10 +21,12 @@ import {
 } from "./RichExplore.js"
 import {
   resolveRichBudgets,
+  type RichExternalOutcome,
   type RichInvariant,
   RichModelError,
   richModelMaterial,
   type RichVerificationBudgets,
+  validateRichExternalOutcomes,
   validateRichInvariants
 } from "./RichModel.js"
 import { generateRichTla } from "./RichTla.js"
@@ -43,6 +45,8 @@ export interface RichVerificationOptions {
   readonly maxHeap?: string
   readonly budgets?: RichVerificationBudgets
   readonly invariants?: ReadonlyArray<RichInvariant>
+  /** Finite Effect, timer, and child outcomes represented by public events. */
+  readonly externalOutcomes?: ReadonlyArray<RichExternalOutcome>
   readonly workRoot?: string
   readonly keepArtifacts?: boolean
   readonly now?: () => Date
@@ -78,8 +82,20 @@ export interface RichVerificationCertificate {
     "choice",
     "always",
     "completion",
-    "raised-events"
+    "raised-events",
+    "commands",
+    "emissions",
+    "external-outcomes",
+    "bounded-children"
   ]
+  readonly environment: {
+    readonly sha256: string
+    readonly manifest: ReadonlyArray<RichExternalOutcome>
+    readonly outcomes: number
+    readonly effects: number
+    readonly timers: number
+    readonly children: number
+  }
   readonly exploration: {
     readonly reference: Omit<RichExplorationResult, "graph" | "startup">
     readonly planner: Omit<RichExplorationResult, "graph" | "startup">
@@ -197,6 +213,7 @@ interface CertificateInput {
   readonly options: RichVerificationOptions
   readonly checkedAt: Date
   readonly invariants: ReadonlyArray<RichInvariant>
+  readonly outcomes: ReadonlyArray<RichExternalOutcome>
   readonly reference: RichExplorationResult
   readonly planner: RichExplorationResult
   readonly plannerReference: GraphComparison
@@ -218,6 +235,12 @@ const certificate = (input: CertificateInput): RichVerificationCertificate => {
     : input.referenceTlc?.equivalent !== true
     ? "tlc-mismatch"
     : "equivalent"
+  const outcomes = input.outcomes.slice().sort((left, right) =>
+    left.event.localeCompare(right.event) ||
+    left.source._tag.localeCompare(right.source._tag) ||
+    left.source.id.localeCompare(right.source.id) ||
+    left.source.result.localeCompare(right.source.result)
+  )
   const base = {
     certificateVersion: 1 as const,
     mode: "finite-rich-statechart-triple-check" as const,
@@ -225,7 +248,7 @@ const certificate = (input: CertificateInput): RichVerificationCertificate => {
     status,
     claim: "explicit-reference-relation-checked-by-tlc" as const,
     machineSha256: hash(unsafeCanonicalize(input.model)),
-    domainSha256: hash(richModelMaterial(input.model, input.invariants)),
+    domainSha256: hash(richModelMaterial(input.model, input.invariants, input.outcomes)),
     backends: {
       planner: { name: "@typeonce/effect-machine" as const, version: input.options.plannerVersion },
       reference: { name: "MachineTest.interpretModel" as const, version: input.options.plannerVersion },
@@ -238,8 +261,20 @@ const certificate = (input: CertificateInput): RichVerificationCertificate => {
       "choice",
       "always",
       "completion",
-      "raised-events"
+      "raised-events",
+      "commands",
+      "emissions",
+      "external-outcomes",
+      "bounded-children"
     ] as const,
+    environment: {
+      sha256: hash(unsafeCanonicalize(outcomes)),
+      manifest: outcomes,
+      outcomes: outcomes.length,
+      effects: outcomes.filter(({ source }) => source._tag === "Effect").length,
+      timers: outcomes.filter(({ source }) => source._tag === "Timer").length,
+      children: outcomes.filter(({ source }) => source._tag === "Child").length
+    },
     exploration: {
       reference: explorationEvidence(input.reference),
       planner: explorationEvidence(input.planner)
@@ -274,17 +309,19 @@ const runInDirectory = (
     const configured = yield* Effect.try({
       try: () => {
         const invariants = options.invariants ?? []
+        const outcomes = options.externalOutcomes ?? []
         const budgets = resolveRichBudgets(options.budgets)
         validateRichInvariants(invariants)
-        richModelMaterial(model, invariants)
-        return { invariants, budgets }
+        validateRichExternalOutcomes(model, outcomes)
+        richModelMaterial(model, invariants, outcomes)
+        return { invariants, outcomes, budgets }
       },
       catch: (cause) =>
         cause instanceof RichModelError || cause instanceof PortableValueError
           ? cause
           : new RichVerificationError({ reason: "configuration", message: String(cause), cause })
     })
-    const { budgets, invariants } = configured
+    const { budgets, invariants, outcomes } = configured
     const planner = yield* exploreRichPlanner(model, budgets)
     const reference = yield* exploreRichReference(model, budgets)
     const plannerReference = compareGraphs(reference.graph, planner.graph)
@@ -298,6 +335,7 @@ const runInDirectory = (
           options,
           checkedAt,
           invariants,
+          outcomes,
           reference,
           planner,
           plannerReference,
@@ -341,6 +379,7 @@ const runInDirectory = (
           options,
           checkedAt,
           invariants,
+          outcomes,
           reference,
           planner,
           plannerReference,
@@ -401,6 +440,7 @@ const runInDirectory = (
         options,
         checkedAt,
         invariants,
+        outcomes,
         reference,
         planner,
         plannerReference,

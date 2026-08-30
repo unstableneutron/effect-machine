@@ -48,12 +48,19 @@ export interface RichTransitionObservation {
   readonly resolvedTarget: string | null
 }
 
+/** Portable command observation; process-local target objects are never retained. */
+export type RichCommandObservation =
+  | { readonly _tag: "SendTo"; readonly child: string; readonly event: string }
+  | { readonly _tag: "Stop"; readonly child: string }
+
 /** Observable internal work performed during one macrostep. */
 export interface RichMicrostepObservation {
   readonly next: RichLogicalState
   readonly event: string
   readonly transitions: ReadonlyArray<RichTransitionObservation>
+  readonly commands: ReadonlyArray<RichCommandObservation>
   readonly raisedEvents: ReadonlyArray<string>
+  readonly emittedEvents: ReadonlyArray<string>
   readonly exitPaths: ReadonlyArray<string>
   readonly entryPaths: ReadonlyArray<string>
   readonly changed: boolean
@@ -62,6 +69,8 @@ export interface RichMicrostepObservation {
 /** Edge evidence compared between the reference interpreter and planner. */
 export interface RichStepObservation {
   readonly microsteps: ReadonlyArray<RichMicrostepObservation>
+  readonly commands: ReadonlyArray<RichCommandObservation>
+  readonly emittedEvents: ReadonlyArray<string>
   readonly done: boolean
   readonly output: string | null
 }
@@ -71,6 +80,8 @@ export interface RichStartupObservation {
   readonly startingState: RichLogicalState
   readonly initialEntryPaths: ReadonlyArray<string>
   readonly microsteps: ReadonlyArray<RichMicrostepObservation>
+  readonly commands: ReadonlyArray<RichCommandObservation>
+  readonly emittedEvents: ReadonlyArray<string>
   readonly settledState: RichLogicalState
   readonly done: boolean
   readonly output: string | null
@@ -95,6 +106,25 @@ export interface RichInvariant {
   readonly name: string
   readonly predicate: RichPredicate
 }
+
+/** One finite external outcome delivered as an ordinary public event. */
+export type RichExternalOutcome =
+  | {
+    readonly event: string
+    readonly source: { readonly _tag: "Effect"; readonly id: string; readonly result: string }
+  }
+  | {
+    readonly event: string
+    readonly source: { readonly _tag: "Timer"; readonly id: string; readonly result: "fired" | "cancelled" }
+  }
+  | {
+    readonly event: string
+    readonly source: {
+      readonly _tag: "Child"
+      readonly id: string
+      readonly result: "done" | "failed" | "stopped"
+    }
+  }
 
 /** Constructors for the serializable rich-state invariant language. */
 export const RichExpr = {
@@ -266,8 +296,97 @@ export const validateRichInvariants = (invariants: ReadonlyArray<RichInvariant>)
   }
 }
 
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+const orderedExternalOutcomes = (
+  outcomes: ReadonlyArray<RichExternalOutcome>
+): ReadonlyArray<RichExternalOutcome> =>
+  outcomes.slice().sort((left, right) =>
+    left.event.localeCompare(right.event) ||
+    left.source._tag.localeCompare(right.source._tag) ||
+    left.source.id.localeCompare(right.source.id) ||
+    left.source.result.localeCompare(right.source.result)
+  )
+
+/** Validates that every abstract outcome is finite and represented by a public event. */
+export const validateRichExternalOutcomes = (
+  model: MachineTest.FiniteModel,
+  outcomes: ReadonlyArray<RichExternalOutcome>
+): void => {
+  if (outcomes.length > 256) {
+    throw new RichModelError({
+      reason: "model",
+      message: "Rich verification supports at most 256 external outcomes",
+      cause: outcomes.length
+    })
+  }
+  const events = new Set<string>()
+  const sources = new Set<string>()
+  const children = new Set(model.children ?? [])
+  for (const outcome of outcomes) {
+    if (!isRecord(outcome) || typeof outcome.event !== "string" || !isRecord(outcome.source)) {
+      throw new RichModelError({ reason: "model", message: "External outcomes must be finite records", cause: outcome })
+    }
+    if (!model.events.includes(outcome.event) || events.has(outcome.event)) {
+      throw new RichModelError({
+        reason: "model",
+        message: `External outcome events must be unique public events: ${JSON.stringify(outcome.event)}`,
+        cause: outcome
+      })
+    }
+    events.add(outcome.event)
+    const { source } = outcome
+    if (
+      (source._tag !== "Effect" && source._tag !== "Timer" && source._tag !== "Child") ||
+      typeof source.id !== "string" || source.id.trim().length === 0 || typeof source.result !== "string"
+    ) {
+      throw new RichModelError({ reason: "model", message: "External outcome source is invalid", cause: outcome })
+    }
+    if (source._tag === "Effect" && source.result.trim().length === 0) {
+      throw new RichModelError({
+        reason: "model",
+        message: "Effect outcome results must be non-empty finite categories",
+        cause: outcome
+      })
+    }
+    if (source._tag === "Timer" && source.result !== "fired" && source.result !== "cancelled") {
+      throw new RichModelError({
+        reason: "model",
+        message: "Timer outcome result must be fired or cancelled",
+        cause: outcome
+      })
+    }
+    if (source._tag === "Child" && !["done", "failed", "stopped"].includes(source.result)) {
+      throw new RichModelError({
+        reason: "model",
+        message: "Child outcome result must be done, failed, or stopped",
+        cause: outcome
+      })
+    }
+    if (source._tag === "Child" && !children.has(source.id)) {
+      throw new RichModelError({
+        reason: "model",
+        message: `Child outcome references undeclared bounded child ${JSON.stringify(source.id)}`,
+        cause: outcome
+      })
+    }
+    const sourceKey = JSON.stringify([source._tag, source.id, source.result])
+    if (sources.has(sourceKey)) {
+      throw new RichModelError({
+        reason: "model",
+        message: `External outcome source mappings must be unique: ${sourceKey}`,
+        cause: outcome
+      })
+    }
+    sources.add(sourceKey)
+  }
+}
+
 /** Canonical material identifying a rich finite model and its invariants. */
 export const richModelMaterial = (
   model: MachineTest.FiniteModel,
-  invariants: ReadonlyArray<RichInvariant>
-): PortableValue => unsafeCanonicalize({ model, invariants })
+  invariants: ReadonlyArray<RichInvariant>,
+  externalOutcomes: ReadonlyArray<RichExternalOutcome> = []
+): PortableValue =>
+  unsafeCanonicalize({ model, invariants, externalOutcomes: orderedExternalOutcomes(externalOutcomes) })

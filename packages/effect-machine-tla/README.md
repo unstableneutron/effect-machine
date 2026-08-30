@@ -102,7 +102,8 @@ semantics are layered on separately.
 Rich mode accepts `MachineTest.FiniteModel`, the serializable statechart AST
 already used by Effect Machine's independent reference interpreter. It covers
 compound and parallel states, shallow/deep history, deterministic choices,
-always and completion transitions, and finite raised events.
+always and completion transitions, finite raised and emitted events, and
+portable commands addressed to bounded child identities.
 
 ```ts
 import { RichExpr, verifyRichModel } from "@typeonce/effect-machine-tla"
@@ -111,6 +112,11 @@ const result = verifyRichModel(model, {
   jar: "/path/to/tla2tools.jar",
   plannerVersion: "0.31.0",
   tlcVersion: "1.8.0",
+  externalOutcomes: [
+    { event: "LoadSucceeded", source: { _tag: "Effect", id: "load", result: "success" } },
+    { event: "TimeoutFired", source: { _tag: "Timer", id: "deadline", result: "fired" } },
+    { event: "ChildDone", source: { _tag: "Child", id: "worker-0", result: "done" } }
+  ],
   invariants: [{
     name: "history pseudo-state is transient",
     predicate: RichExpr.not(RichExpr.active("workspace.exact"))
@@ -128,9 +134,32 @@ The verifier compares three artifacts:
 
 Planner/reference edges include the public event and all internal microsteps:
 selected transition branches, intermediate logical states, exit/entry paths,
-raised events, and completion. Startup choice, always, and completion work is
-compared separately. Hitting any depth, state, or transition budget returns a
-`truncated` certificate and TLC is not run.
+raised events, emitted events, portable `SendTo`/`Stop` commands, and
+completion. Macrostep command/emission aggregates are compared as well, so a
+planner cannot pass by retaining the right microsteps but exposing the wrong
+execution plan. Startup choice, always, completion, commands, and emissions
+are compared separately. Hitting any depth, state, or transition budget
+returns a `truncated` certificate and TLC is not run.
+
+### Abstract work and bounded children
+
+Effects, timers, and child runtimes are never executed during verification.
+Their possible finite observations are declared as ordinary public events and
+classified with `externalOutcomes`. The statechart decides when each outcome
+is enabled; delivery in any other state remains an observed ignored-input
+self-loop. This gives the environment a finite nondeterministic choice without
+calling a network, waiting on a clock, or starting an actor.
+
+Every child command and child outcome must reference an identity in
+`FiniteModel.children`, which is capped at 32 identities. The executable
+finite-model subset stages only portable `SendTo` and `Stop` commands. It does
+not serialize closures, run dynamic spawn logic, or claim equivalence for a
+child implementation. Model child lifecycle state in the parent and enumerate
+its finite `done`, `failed`, and `stopped` outcome events instead.
+
+The sorted outcome manifest and its hash are retained in the certificate and
+contribute to `domainSha256`. Reordering the declarations therefore does not
+change the checked domain, while adding or changing an outcome does.
 
 The certificate claim is intentionally
 `explicit-reference-relation-checked-by-tlc`. TLC checks reachability and the

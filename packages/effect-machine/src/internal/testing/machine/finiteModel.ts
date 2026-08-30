@@ -131,6 +131,16 @@ export type FiniteTransitionTrigger =
   | { readonly type: "done" }
 
 /**
+ * A portable command staged by one finite transition.
+ *
+ * @category models
+ * @since 0.4.0
+ */
+export type FiniteCommand =
+  | { readonly _tag: "SendTo"; readonly child: string; readonly event: string }
+  | { readonly _tag: "Stop"; readonly child: string }
+
+/**
  * One deterministic transition in a finite generated model.
  *
  * @category models
@@ -144,6 +154,10 @@ interface FiniteTransitionBase {
   readonly targetValue?: number
   /** Internal events appended to the current macrostep in declaration order. */
   readonly raises?: ReadonlyArray<string>
+  /** Ephemeral finite notifications retained as planner observations. */
+  readonly emits?: ReadonlyArray<string>
+  /** Commands addressed only to identities declared by `FiniteModel.children`. */
+  readonly commands?: ReadonlyArray<FiniteCommand>
 }
 
 /**
@@ -243,6 +257,10 @@ export interface FiniteModel {
   readonly events: ReadonlyArray<string>
   /** Machine-local events that can only enter through `raises`. */
   readonly internalEvents?: ReadonlyArray<string>
+  /** Ephemeral notification tags that can be produced by transitions. */
+  readonly emittedEvents?: ReadonlyArray<string>
+  /** Finite child-address identities available to staged commands. */
+  readonly children?: ReadonlyArray<string>
   readonly transitions: ReadonlyArray<FiniteTransition>
   /** Exact value-sensitive history witnesses attached by `finiteModels`. */
   readonly historyScenarios?: ReadonlyArray<FiniteHistoryScenario>
@@ -1001,6 +1019,25 @@ const validateModel = (model: FiniteModel): ReadonlyArray<FlatFiniteState> => {
   }
   const allEvents = new Set([...events, ...internalEvents])
 
+  const emittedEvents = new Set<string>()
+  for (const event of model.emittedEvents ?? []) {
+    if (typeof event !== "string" || event.length === 0 || emittedEvents.has(event)) {
+      throw new Error(`MachineTest.compileModel received invalid or duplicate emitted event tag "${String(event)}"`)
+    }
+    emittedEvents.add(event)
+  }
+
+  const children = new Set<string>()
+  if ((model.children?.length ?? 0) > 32) {
+    throw new Error("MachineTest.compileModel supports at most 32 finite child identities")
+  }
+  for (const child of model.children ?? []) {
+    if (typeof child !== "string" || child.length === 0 || children.has(child)) {
+      throw new Error(`MachineTest.compileModel received invalid or duplicate child identity "${String(child)}"`)
+    }
+    children.add(child)
+  }
+
   const flattened = flattenStates(model.roots)
   const byPath = new Map(flattened.map((state) => [state.path, state]))
   for (const state of flattened) {
@@ -1052,6 +1089,26 @@ const validateModel = (model: FiniteModel): ReadonlyArray<FlatFiniteState> => {
     for (const raised of transition.raises ?? []) {
       if (!internalEvents.has(raised)) {
         throw new Error(`MachineTest.compileModel received unknown raised event "${String(raised)}"`)
+      }
+    }
+    for (const emitted of transition.emits ?? []) {
+      if (!emittedEvents.has(emitted)) {
+        throw new Error(`MachineTest.compileModel received unknown emitted event "${String(emitted)}"`)
+      }
+    }
+    for (const command of transition.commands ?? []) {
+      if (typeof command !== "object" || command === null || Array.isArray(command)) {
+        throw new Error("MachineTest.compileModel received an invalid child command")
+      }
+      const candidate = command as unknown as Readonly<Record<string, unknown>>
+      if (candidate._tag !== "SendTo" && candidate._tag !== "Stop") {
+        throw new Error(`MachineTest.compileModel received unsupported child command "${String(candidate._tag)}"`)
+      }
+      if (typeof candidate.child !== "string" || !children.has(candidate.child)) {
+        throw new Error(`MachineTest.compileModel received command for unknown child "${String(candidate.child)}"`)
+      }
+      if (candidate._tag === "SendTo" && (typeof candidate.event !== "string" || candidate.event.length === 0)) {
+        throw new Error("MachineTest.compileModel received a child send with an invalid event tag")
       }
     }
     if (
@@ -1429,7 +1486,8 @@ const makeHandlers = (
   states: ReadonlyArray<FiniteState>,
   parent: string | undefined,
   byPath: ReadonlyMap<string, FlatFiniteState>,
-  transitions: ReadonlyMap<string, FiniteTransition>
+  transitions: ReadonlyMap<string, FiniteTransition>,
+  children: ReadonlyMap<string, Machine.ChildAddress<unknown>>
 ): Record<string, unknown> => {
   const handlers: Record<string, unknown> = Object.create(null)
   for (const node of states) {
@@ -1457,13 +1515,22 @@ const makeHandlers = (
         const selected = transition.target === undefined
           ? to.none
           : selectDefinitionTarget(to, path, transition.target, byPath)
+        const enqueueObservations = (enqueue: Machine.Enqueue<any, any>): void => {
+          for (const event of transition.raises ?? []) enqueue.raise({ _tag: event })
+          for (const event of transition.emits ?? []) enqueue.emit({ _tag: event })
+          for (const command of transition.commands ?? []) {
+            const child = children.get(command.child)!
+            if (command._tag === "SendTo") enqueue.sendTo(child, { _tag: command.event })
+            else enqueue.stop(child)
+          }
+        }
         const resolve = transition.target === undefined
-          ? (_: unknown, enqueue: Machine.Enqueue<unknown, never>) => {
-            for (const event of transition.raises ?? []) enqueue.raise({ _tag: event })
+          ? (_: unknown, enqueue: Machine.Enqueue<any, any>) => {
+            enqueueObservations(enqueue)
             return undefined
           }
-          : ({ target }: { readonly target: any }, enqueue: Machine.Enqueue<unknown, never>) => {
-            for (const event of transition.raises ?? []) enqueue.raise({ _tag: event })
+          : ({ target }: { readonly target: any }, enqueue: Machine.Enqueue<any, any>) => {
+            enqueueObservations(enqueue)
             return resolveDefinitionTarget(target, path, transition.target!, byPath, transition.targetValue)
           }
         return selected.resolve(resolve, "reenter" in transition ? { reenter: transition.reenter } : undefined)
@@ -1512,7 +1579,7 @@ const makeHandlers = (
                     builder
                   )
             }),
-          states: makeHandlers(node.states, path, byPath, transitions)
+          states: makeHandlers(node.states, path, byPath, transitions, children)
         }
         : {})
     }
@@ -1538,11 +1605,14 @@ export const compileModel = (model: FiniteModel): Machine.Machine.Any => {
   const defined = Machine.states(stateTree as any)
   const eventSchemas = model.events.map((event) => Schema.TaggedStruct(event, {}))
   const internalEventSchemas = (model.internalEvents ?? []).map((event) => Schema.TaggedStruct(event, {}))
+  const emittedEventSchemas = (model.emittedEvents ?? []).map((event) => Schema.TaggedStruct(event, {}))
+  const children = new Map((model.children ?? []).map((child) => [child, Machine.childAddress<unknown>(child)]))
   const initial = byPath.get(model.initial)!
   const machine = Machine.make({
     states: defined.states as any,
     events: Machine.events(...eventSchemas) as any,
     internalEvents: Machine.internalEvents(...internalEventSchemas) as any,
+    emittedEvents: Machine.emittedEvents(...emittedEventSchemas) as any,
     initial: (to: Record<string, any>) => {
       const selected = to[initial.path]
       const selection = typeof selected === "function" ? selected() : selected.initial
@@ -1555,5 +1625,7 @@ export const compileModel = (model: FiniteModel): Machine.Machine.Any => {
     `${transition.source}\u0000${triggerKey(transition.trigger)}`,
     transition
   ]))
-  return machine.handle(makeHandlers(model.roots, undefined, byPath, transitions) as any) as Machine.Machine.Any
+  return machine.handle(
+    makeHandlers(model.roots, undefined, byPath, transitions, children) as any
+  ) as Machine.Machine.Any
 }

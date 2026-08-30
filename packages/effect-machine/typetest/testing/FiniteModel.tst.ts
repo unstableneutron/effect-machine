@@ -16,11 +16,13 @@ describe("MachineTest finite models", () => {
     expect<Exclude<MachineTest.FiniteTransition, { readonly trigger: { readonly type: "event" } }>>()
       .type.toBe<MachineTest.FiniteAutomaticTransition>()
     expect<keyof MachineTest.FiniteEventTransition>().type.toBe<
-      "source" | "trigger" | "target" | "targetValue" | "reenter"
+      "source" | "trigger" | "target" | "targetValue" | "raises" | "emits" | "commands" | "reenter"
     >()
     expect<keyof MachineTest.FiniteAutomaticTransition>().type.toBe<
-      "source" | "trigger" | "target" | "targetValue"
+      "source" | "trigger" | "target" | "targetValue" | "raises" | "emits" | "commands"
     >()
+    const command = {} as MachineTest.FiniteCommand
+    expect(command._tag).type.toBe<"SendTo" | "Stop">()
   })
 
   const generated = MachineTest.finiteModels({
@@ -74,7 +76,16 @@ describe("MachineTest finite models", () => {
       roots: [{ _tag: "Atomic", key: "idle", value: 0 }],
       initial: "idle",
       events: ["Tick"],
-      transitions: [{ source: "idle", trigger: { type: "event", event: "Tick" }, target: "idle", reenter: false }]
+      emittedEvents: ["Observed"],
+      children: ["worker-0"],
+      transitions: [{
+        source: "idle",
+        trigger: { type: "event", event: "Tick" },
+        target: "idle",
+        reenter: false,
+        emits: ["Observed"],
+        commands: [{ _tag: "SendTo", child: "worker-0", event: "Work" }]
+      }]
     }
     const machine = MachineTest.compileModel(model)
     expect(machine).type.toBe<Machine.Machine.Any>()
