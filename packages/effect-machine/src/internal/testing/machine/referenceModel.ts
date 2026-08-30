@@ -102,6 +102,7 @@ export interface ReferenceMicrostep {
   readonly next: ReferenceState
   readonly event: string
   readonly transitions: ReadonlyArray<ReferenceTransition>
+  readonly raisedEvents: ReadonlyArray<string>
   readonly exitPaths: ReadonlyArray<string>
   readonly entryPaths: ReadonlyArray<string>
   readonly changed: boolean
@@ -196,6 +197,7 @@ export type ModelVerificationField =
   | "step.plan.microsteps.length"
   | "microstep.event"
   | "microstep.transitions"
+  | "microstep.raisedEvents"
   | "microstep.exitPaths"
   | "microstep.entryPaths"
   | "microstep.changed"
@@ -1084,6 +1086,7 @@ const applySelections = (
           ...(choice === undefined ? [] : choiceTransitionRecords(index, choice))
         ]
       }),
+      raisedEvents: sorted.flatMap(({ transition }) => transition.raises ?? []),
       exitPaths,
       entryPaths,
       changed
@@ -1097,7 +1100,8 @@ const automaticTransitions = (
   initial: ReferenceState,
   event: string,
   completedBefore: ReadonlyArray<ReferenceCompletion>,
-  refreshedByExit: ReadonlyArray<string> = []
+  refreshedByExit: ReadonlyArray<string> = [],
+  initiallyRaised: ReadonlyArray<string> = []
 ): { readonly state: ReferenceState; readonly microsteps: ReadonlyArray<ReferenceMicrostep> } => {
   const microsteps: Array<ReferenceMicrostep> = []
   let current = initial
@@ -1116,6 +1120,9 @@ const automaticTransitions = (
   ]
   let shouldRunAlways = true
   let iterations = 0
+  let currentEvent = event
+  let raisedIndex = 0
+  const raisedEvents = [...initiallyRaised]
 
   while (true) {
     iterations += 1
@@ -1126,8 +1133,9 @@ const automaticTransitions = (
     const completion = pendingDone.shift()
     if (completion !== undefined && current.activePaths.includes(completion.path)) {
       const transition = index.transitions.get(`${completion.path}\u0000${triggerKey({ type: "done" })}`)!
-      const applied = applySelections(index, current, [{ transition, leaf: completion.path }], event)
+      const applied = applySelections(index, current, [{ transition, leaf: completion.path }], currentEvent)
       microsteps.push(applied.microstep)
+      raisedEvents.push(...applied.microstep.raisedEvents)
       previousCompletions = current.completions
       current = applied.after
       pendingDone.push(...newlyCompleted(current, previousCompletions, applied.microstep.exitPaths))
@@ -1137,13 +1145,33 @@ const automaticTransitions = (
 
     if (current.status === "done") break
     const always = shouldRunAlways ? selectTransitions(index, current, { type: "always" }) : []
-    if (always.length === 0) break
-    const applied = applySelections(index, current, always, event)
+    if (always.length > 0) {
+      const applied = applySelections(index, current, always, currentEvent)
+      microsteps.push(applied.microstep)
+      raisedEvents.push(...applied.microstep.raisedEvents)
+      previousCompletions = current.completions
+      current = applied.after
+      pendingDone.push(...newlyCompleted(current, previousCompletions, applied.microstep.exitPaths))
+      shouldRunAlways = applied.microstep.changed
+      continue
+    }
+
+    const raisedEvent = raisedEvents[raisedIndex]
+    if (raisedEvent === undefined) break
+    raisedIndex += 1
+    currentEvent = raisedEvent
+    const selected = selectTransitions(index, current, { type: "event", event: raisedEvent })
+    if (selected.length === 0) {
+      shouldRunAlways = true
+      continue
+    }
+    const applied = applySelections(index, current, selected, raisedEvent)
     microsteps.push(applied.microstep)
+    raisedEvents.push(...applied.microstep.raisedEvents)
     previousCompletions = current.completions
     current = applied.after
     pendingDone.push(...newlyCompleted(current, previousCompletions, applied.microstep.exitPaths))
-    shouldRunAlways = applied.microstep.changed
+    shouldRunAlways = true
   }
 
   return { state: current, microsteps }
@@ -1188,7 +1216,8 @@ const stepModel = (
     applied.after,
     event,
     before.completions,
-    applied.microstep.exitPaths
+    applied.microstep.exitPaths,
+    applied.microstep.raisedEvents
   )
   return {
     index: stepIndex,
@@ -1230,6 +1259,7 @@ export const interpretModel = (
         next: startingState,
         event: "InitialEvent",
         transitions: initialChoiceTransitions,
+        raisedEvents: [],
         exitPaths: [],
         entryPaths: [],
         changed: false
@@ -1482,6 +1512,12 @@ export const verifyModelTrace = (
         "microstep.transitions",
         expectedMicrostep.transitions,
         array(get(actualMicrostep, "transitions")).map(projectTransition)
+      )
+      add(
+        microstepLocation,
+        "microstep.raisedEvents",
+        expectedMicrostep.raisedEvents,
+        array(get(actualMicrostep, "raisedEvents")).map(eventTag)
       )
       add(microstepLocation, "microstep.exitPaths", expectedMicrostep.exitPaths, get(actualMicrostep, "exitPaths"))
       add(microstepLocation, "microstep.entryPaths", expectedMicrostep.entryPaths, get(actualMicrostep, "entryPaths"))
