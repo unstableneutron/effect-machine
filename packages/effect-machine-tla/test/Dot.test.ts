@@ -25,4 +25,16 @@ describe("TLC DOT decoding", () => {
       _tag: "EffectMachineTlaDotError"
     })
   })
+
+  it("projects action labels into separately compared edge observations", async () => {
+    const graph = await Effect.runPromise(parseTlcDot(dot, {
+      variables: ["mode", "count"],
+      actionLabels: { Step: { action: { event: "Increment" }, observation: { changed: true } } },
+      edge: (label) => label as { readonly action: unknown; readonly observation: unknown }
+    }))
+    expect(graph.edges[0]).toMatchObject({
+      action: { event: "Increment" },
+      observation: { changed: true }
+    })
+  })
 })
