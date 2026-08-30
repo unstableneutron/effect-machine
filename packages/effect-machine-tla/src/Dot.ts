@@ -19,6 +19,8 @@ export interface ParseTlcDotOptions {
   readonly variables?: ReadonlyArray<string>
   readonly actionLabels?: Readonly<Record<string, unknown>>
   readonly state?: (assignments: PortableObject) => unknown
+  /** Separates a decoded TLC label into the graph action and optional observation. */
+  readonly edge?: (label: unknown) => { readonly action: unknown; readonly observation?: unknown }
 }
 
 /**
@@ -263,7 +265,17 @@ const unsafeParseTlcDot = (source: string, options: ParseTlcDotOptions): Canonic
   return unsafeMakeGraph({
     initial: [...initialIds].map(value),
     states: [...nodes.values()],
-    edges: pendingEdges.map(({ action, from, to }) => ({ source: value(from), target: value(to), action }))
+    edges: pendingEdges.map(({ action, from, to }) => {
+      const projected = options.edge?.(action)
+      return {
+        source: value(from),
+        target: value(to),
+        action: projected === undefined ? action : projected.action,
+        ...(projected !== undefined && "observation" in projected
+          ? { observation: projected.observation }
+          : {})
+      }
+    })
   })
 }
 
