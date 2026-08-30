@@ -93,6 +93,16 @@ export interface ReferenceTransition {
 }
 
 /**
+ * A portable child command retained by the independent reference step.
+ *
+ * @category models
+ * @since 0.4.0
+ */
+export type ReferenceCommand =
+  | { readonly _tag: "SendTo"; readonly child: string; readonly event: string }
+  | { readonly _tag: "Stop"; readonly child: string }
+
+/**
  * The independently calculated planner microstep for one selected event.
  *
  * @category models
@@ -102,7 +112,9 @@ export interface ReferenceMicrostep {
   readonly next: ReferenceState
   readonly event: string
   readonly transitions: ReadonlyArray<ReferenceTransition>
+  readonly commands: ReadonlyArray<ReferenceCommand>
   readonly raisedEvents: ReadonlyArray<string>
+  readonly emittedEvents: ReadonlyArray<string>
   readonly exitPaths: ReadonlyArray<string>
   readonly entryPaths: ReadonlyArray<string>
   readonly changed: boolean
@@ -119,6 +131,8 @@ export interface ReferenceInitialStep {
   readonly initialEntryPaths: ReadonlyArray<string>
   readonly state: ReferenceState
   readonly microsteps: ReadonlyArray<ReferenceMicrostep>
+  readonly commands: ReadonlyArray<ReferenceCommand>
+  readonly emittedEvents: ReadonlyArray<string>
   readonly done: boolean
   readonly output: string | undefined
 }
@@ -134,6 +148,8 @@ export interface ReferenceStep {
   readonly event: string
   readonly before: ReferenceState
   readonly microsteps: ReadonlyArray<ReferenceMicrostep>
+  readonly commands: ReadonlyArray<ReferenceCommand>
+  readonly emittedEvents: ReadonlyArray<string>
   readonly after: ReferenceState
   readonly done: boolean
   readonly output: string | undefined
@@ -188,6 +204,8 @@ export type ModelVerificationField =
   | "initial.plan.initialEntryPaths"
   | "initial.configuration"
   | "initial.plan.microsteps"
+  | "initial.plan.commands"
+  | "initial.plan.emittedEvents"
   | "initial.plan.done"
   | "initial.plan.output"
   | "trace.steps.length"
@@ -195,9 +213,13 @@ export type ModelVerificationField =
   | "step.event"
   | "step.beforeConfiguration"
   | "step.plan.microsteps.length"
+  | "step.plan.commands"
+  | "step.plan.emittedEvents"
   | "microstep.event"
   | "microstep.transitions"
+  | "microstep.commands"
   | "microstep.raisedEvents"
+  | "microstep.emittedEvents"
   | "microstep.exitPaths"
   | "microstep.entryPaths"
   | "microstep.changed"
@@ -1086,7 +1108,9 @@ const applySelections = (
           ...(choice === undefined ? [] : choiceTransitionRecords(index, choice))
         ]
       }),
+      commands: sorted.flatMap(({ transition }) => transition.commands ?? []),
       raisedEvents: sorted.flatMap(({ transition }) => transition.raises ?? []),
+      emittedEvents: sorted.flatMap(({ transition }) => transition.emits ?? []),
       exitPaths,
       entryPaths,
       changed
@@ -1191,6 +1215,8 @@ const stepModel = (
       event,
       before,
       microsteps: [],
+      commands: [],
+      emittedEvents: [],
       after: before,
       done: true,
       output: before.output
@@ -1204,6 +1230,8 @@ const stepModel = (
       event,
       before,
       microsteps: [],
+      commands: [],
+      emittedEvents: [],
       after: before,
       done: false,
       output: undefined
@@ -1219,11 +1247,14 @@ const stepModel = (
     applied.microstep.exitPaths,
     applied.microstep.raisedEvents
   )
+  const microsteps = [applied.microstep, ...stabilized.microsteps]
   return {
     index: stepIndex,
     event,
     before,
-    microsteps: [applied.microstep, ...stabilized.microsteps],
+    microsteps,
+    commands: microsteps.flatMap(({ commands }) => commands),
+    emittedEvents: microsteps.flatMap(({ emittedEvents }) => emittedEvents),
     after: stabilized.state,
     done: stabilized.state.status === "done",
     output: stabilized.state.output
@@ -1250,22 +1281,27 @@ export const interpretModel = (
   const initialState = settleCompletions(index, startingState)
   const initialChoiceTransitions = initialChoiceTransitionRecords(index, model.initial)
   const stabilizedInitial = automaticTransitions(index, initialState, "InitialEvent", [])
+  const initialMicrosteps: ReadonlyArray<ReferenceMicrostep> = [
+    ...(initialChoiceTransitions.length === 0 ? [] : [{
+      next: startingState,
+      event: "InitialEvent",
+      transitions: initialChoiceTransitions,
+      commands: [],
+      raisedEvents: [],
+      emittedEvents: [],
+      exitPaths: [],
+      entryPaths: [],
+      changed: false
+    }]),
+    ...stabilizedInitial.microsteps
+  ]
   const initial: ReferenceInitialStep = {
     startingState,
     initialEntryPaths: startingState.activePaths,
     state: stabilizedInitial.state,
-    microsteps: [
-      ...(initialChoiceTransitions.length === 0 ? [] : [{
-        next: startingState,
-        event: "InitialEvent",
-        transitions: initialChoiceTransitions,
-        raisedEvents: [],
-        exitPaths: [],
-        entryPaths: [],
-        changed: false
-      }]),
-      ...stabilizedInitial.microsteps
-    ],
+    microsteps: initialMicrosteps,
+    commands: initialMicrosteps.flatMap(({ commands }) => commands),
+    emittedEvents: initialMicrosteps.flatMap(({ emittedEvents }) => emittedEvents),
     done: stabilizedInitial.state.status === "done",
     output: stabilizedInitial.state.output
   }
@@ -1368,6 +1404,23 @@ const projectTransition = (value: unknown): unknown => {
     target: value.target,
     resolvedTarget: value.resolvedTarget
   }
+}
+
+const projectCommand = (value: unknown): unknown => {
+  if (!isRecord(value)) return value
+  if (value._tag === "SendTo") {
+    const target = value.target
+    return {
+      _tag: "SendTo",
+      child: typeof target === "string" ? target : get(target, "id"),
+      event: eventTag(value.event)
+    }
+  }
+  if (value._tag === "Stop") {
+    const child = value.child
+    return { _tag: "Stop", child: typeof child === "string" ? child : get(child, "id") }
+  }
+  return value
 }
 
 /**
@@ -1480,6 +1533,18 @@ export const verifyModelTrace = (
     reference.initial.microsteps.length,
     array(get(actualInitialPlan, "microsteps")).length
   )
+  add(
+    initialLocation,
+    "initial.plan.commands",
+    reference.initial.commands,
+    array(get(actualInitialPlan, "commands")).map(projectCommand)
+  )
+  add(
+    initialLocation,
+    "initial.plan.emittedEvents",
+    reference.initial.emittedEvents,
+    array(get(actualInitialPlan, "emittedEvents")).map(eventTag)
+  )
   add(initialLocation, "initial.plan.done", reference.initial.done, get(actualInitialPlan, "done"))
   add(initialLocation, "initial.plan.output", reference.initial.output, get(actualInitialPlan, "output"))
 
@@ -1497,6 +1562,13 @@ export const verifyModelTrace = (
 
     const actualMicrosteps = array(get(actualPlan, "microsteps"))
     add(location, "step.plan.microsteps.length", expected.microsteps.length, actualMicrosteps.length)
+    add(location, "step.plan.commands", expected.commands, array(get(actualPlan, "commands")).map(projectCommand))
+    add(
+      location,
+      "step.plan.emittedEvents",
+      expected.emittedEvents,
+      array(get(actualPlan, "emittedEvents")).map(eventTag)
+    )
     for (let microstepIndex = 0; microstepIndex < expected.microsteps.length; microstepIndex++) {
       const expectedMicrostep = expected.microsteps[microstepIndex]!
       const actualMicrostep = actualMicrosteps[microstepIndex]
@@ -1515,9 +1587,21 @@ export const verifyModelTrace = (
       )
       add(
         microstepLocation,
+        "microstep.commands",
+        expectedMicrostep.commands,
+        array(get(actualMicrostep, "commands")).map(projectCommand)
+      )
+      add(
+        microstepLocation,
         "microstep.raisedEvents",
         expectedMicrostep.raisedEvents,
         array(get(actualMicrostep, "raisedEvents")).map(eventTag)
+      )
+      add(
+        microstepLocation,
+        "microstep.emittedEvents",
+        expectedMicrostep.emittedEvents,
+        array(get(actualMicrostep, "emittedEvents")).map(eventTag)
       )
       add(microstepLocation, "microstep.exitPaths", expectedMicrostep.exitPaths, get(actualMicrostep, "exitPaths"))
       add(microstepLocation, "microstep.entryPaths", expectedMicrostep.entryPaths, get(actualMicrostep, "entryPaths"))
