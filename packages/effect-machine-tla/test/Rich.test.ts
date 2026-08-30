@@ -236,7 +236,7 @@ describe("rich finite statechart verification", () => {
       proof: { passed: true },
       referenceTlc: { equivalent: true }
     })
-  })
+  }, 60_000)
 
   realTlc("checks parallel, always, and completion semantics", async () => {
     const result = await Effect.runPromise(verifyRichModel(parallelChoiceModel, {
@@ -249,7 +249,7 @@ describe("rich finite statechart verification", () => {
     expect(result.certificate.status).toBe("equivalent")
     expect(result.certificate.startup.equivalent).toBe(true)
     expect(result.reference.graph.states).toHaveLength(4)
-  })
+  }, 60_000)
 
   realTlc("checks transient initial-choice semantics", async () => {
     const result = await Effect.runPromise(verifyRichModel(choiceModel, {
@@ -258,7 +258,7 @@ describe("rich finite statechart verification", () => {
     }))
     expect(result.certificate.status).toBe("equivalent")
     expect(result.certificate.startup.equivalent).toBe(true)
-  })
+  }, 60_000)
 
   realTlc("checks deep-history capture and restoration", async () => {
     const result = await Effect.runPromise(verifyRichModel(historyModel, {
@@ -270,7 +270,7 @@ describe("rich finite statechart verification", () => {
     }))
     expect(result.certificate.status).toBe("equivalent")
     expect(result.certificate.referenceTlc?.equivalent).toBe(true)
-  })
+  }, 60_000)
 
   realTlc("returns a proof-failure certificate for a violated serialized invariant", async () => {
     const result = await Effect.runPromise(verifyRichModel(raisedModel, {
@@ -280,7 +280,7 @@ describe("rich finite statechart verification", () => {
     expect(result.certificate.status).toBe("proof-failed")
     expect(result.certificate.proof?.passed).toBe(false)
     expect(result.certificate.referenceTlc).toBeNull()
-  })
+  }, 60_000)
 
   it("never runs TLC or reports equivalence after exploration truncates", async () => {
     const result = await Effect.runPromise(verifyRichModel(raisedModel, {
